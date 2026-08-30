@@ -828,6 +828,151 @@ class TestDailyLoop:
         assert len(events) >= 1
 
 
+class TestExportSurfaceEnforcement:
+    """
+    Stage 0 sets export_surfaces.allowlist to ["jira", "slack", "confluence",
+    "git"], which excludes "email" and "datadog". These tests prove that
+    exclusion actually silences the corresponding output paths in a full
+    daily_cycle() day, and that the stock no-allowlist config is unaffected.
+    """
+
+    @patch("flow.run_post_sim")
+    @patch("external_email_ingest.Crew")
+    @patch("external_email_ingest.Task")
+    @patch("normal_day.Crew")
+    @patch("normal_day.Task")
+    @patch("confluence_writer.Crew")
+    @patch("confluence_writer.Task")
+    @patch("flow.Crew")
+    @patch("flow.Task")
+    @patch("agent_factory.Agent")
+    def test_email_and_datadog_skipped_when_allowlist_excludes_them(
+        self,
+        mock_agent,
+        mock_ft,
+        mock_fc,
+        mock_cwt,
+        mock_cwc,
+        mock_ndt,
+        mock_ndc,
+        mock_eet,
+        mock_eec,
+        mock_run_post_sim,
+        sim,
+    ):
+        crew_inst = _crew_returning({"comment": "Done.", "is_code_complete": False})
+        mock_fc.return_value = crew_inst
+        mock_cwc.return_value = crew_inst
+        mock_ndc.return_value = crew_inst
+        mock_eec.return_value = crew_inst
+
+        sim._email_ingestor.generate_pre_standup = MagicMock(return_value=[])
+        sim._email_ingestor.generate_business_hours = MagicMock(return_value=[])
+        sim._email_ingestor.generate_customer_replies = MagicMock(return_value=[])
+        sim._email_ingestor.generate_hr_outbound = MagicMock(return_value=None)
+
+        def dynamic_plan(*args, **kwargs):
+            date_str = str(sim.state.current_date.date())
+            return OrgDayPlan(
+                org_theme="normal work",
+                dept_plans={},
+                collision_events=[],
+                coordinator_reasoning="test",
+                day=sim.state.day,
+                date=date_str,
+            )
+
+        stage0_allowlist = {"jira", "slack", "confluence", "git"}
+
+        with (
+            patch.object(sim._day_planner, "plan", side_effect=dynamic_plan),
+            patch("flow.export_allowed", side_effect=lambda s: s in stage0_allowlist),
+            patch("flow.random.random", return_value=1.0),
+        ):
+            sim.state.max_days = 1
+            sim.state.day = 1
+            sim.state.last_incident_day = 0
+            sim.state.current_date = datetime(2026, 3, 9)
+            sim.daily_cycle()
+
+        sim._email_ingestor.generate_pre_standup.assert_not_called()
+        sim._email_ingestor.generate_business_hours.assert_not_called()
+        sim._email_ingestor.generate_customer_replies.assert_not_called()
+        sim._email_ingestor.generate_hr_outbound.assert_not_called()
+
+        mock_run_post_sim.assert_called_once()
+        assert mock_run_post_sim.call_args.kwargs["only"] == {"nps", "invoices"}
+
+    @patch("flow.run_post_sim")
+    @patch("external_email_ingest.Crew")
+    @patch("external_email_ingest.Task")
+    @patch("normal_day.Crew")
+    @patch("normal_day.Task")
+    @patch("confluence_writer.Crew")
+    @patch("confluence_writer.Task")
+    @patch("flow.Crew")
+    @patch("flow.Task")
+    @patch("agent_factory.Agent")
+    def test_stock_no_allowlist_still_runs_email_and_datadog(
+        self,
+        mock_agent,
+        mock_ft,
+        mock_fc,
+        mock_cwt,
+        mock_cwc,
+        mock_ndt,
+        mock_ndc,
+        mock_eet,
+        mock_eec,
+        mock_run_post_sim,
+        sim,
+    ):
+        """Absent an allowlist, behavior must be byte-for-byte the stock behavior."""
+        crew_inst = _crew_returning({"comment": "Done.", "is_code_complete": False})
+        mock_fc.return_value = crew_inst
+        mock_cwc.return_value = crew_inst
+        mock_ndc.return_value = crew_inst
+        mock_eec.return_value = crew_inst
+
+        sim._email_ingestor.generate_pre_standup = MagicMock(return_value=[])
+        sim._email_ingestor.generate_business_hours = MagicMock(return_value=[])
+        sim._email_ingestor.generate_customer_replies = MagicMock(return_value=[])
+        sim._email_ingestor.generate_hr_outbound = MagicMock(return_value=None)
+
+        def dynamic_plan(*args, **kwargs):
+            date_str = str(sim.state.current_date.date())
+            return OrgDayPlan(
+                org_theme="normal work",
+                dept_plans={},
+                collision_events=[],
+                coordinator_reasoning="test",
+                day=sim.state.day,
+                date=date_str,
+            )
+
+        with (
+            patch.object(sim._day_planner, "plan", side_effect=dynamic_plan),
+            patch("flow.random.random", return_value=1.0),
+        ):
+            sim.state.max_days = 1
+            sim.state.day = 1
+            sim.state.last_incident_day = 0
+            sim.state.current_date = datetime(2026, 3, 9)
+            sim.daily_cycle()
+
+        sim._email_ingestor.generate_pre_standup.assert_called_once()
+        sim._email_ingestor.generate_business_hours.assert_called_once()
+        sim._email_ingestor.generate_customer_replies.assert_called_once()
+        sim._email_ingestor.generate_hr_outbound.assert_called_once()
+
+        mock_run_post_sim.assert_called_once()
+        assert mock_run_post_sim.call_args.kwargs["only"] == {
+            "nps",
+            "invoices",
+            "datadog",
+        }
+
+
 class TestNonEngineeringLifecycle:
     @patch("normal_day.Crew")
     @patch("normal_day.Task")

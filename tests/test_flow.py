@@ -461,6 +461,49 @@ def test_retrospective_simevent_timestamp_within_scheduled_window(
     )
 
 
+def test_build_llm_ollama_disables_think():
+    """
+    Only the ollama provider path must pass think=False to the CrewAI LLM
+    constructor; cloud providers must remain byte-for-byte unchanged.
+    """
+    import flow as flow_module
+
+    with (
+        patch("flow._PROVIDER", "ollama"),
+        patch(
+            "flow._PRESET",
+            {"planner": "llama3", "worker": "llama3", "base_url": "http://localhost:11434"},
+        ),
+        patch("crewai.LLM") as mock_llm_cls,
+    ):
+        flow_module.build_llm("planner", temperature=0.3)
+
+        mock_llm_cls.assert_called_once_with(
+            model="llama3",
+            base_url="http://localhost:11434",
+            temperature=0.3,
+            max_tokens=16384,
+            think=False,
+        )
+
+    with (
+        patch("flow._PROVIDER", "openai"),
+        patch(
+            "flow._PRESET",
+            {"planner": "gpt-4o-mini", "worker": "gpt-4o-mini", "provider": "openai"},
+        ),
+        patch("crewai.LLM") as mock_llm_cls,
+    ):
+        flow_module.build_llm("planner", temperature=0.3)
+
+        mock_llm_cls.assert_called_once_with(
+            model="gpt-4o-mini",
+            temperature=0.3,
+            max_tokens=16384,
+        )
+        assert "think" not in mock_llm_cls.call_args.kwargs
+
+
 def test_render_template():
     with (
         patch("flow.LEGACY", {"name": "OldDB", "project_name": "ProjectX"}),
@@ -606,6 +649,63 @@ def test_select_domain_expert(mock_flow):
             "DB crash", exclude="Charlie", search_depts={"Engineering_Backend"}
         )
         assert res_no_exclude == "Alice"
+
+
+def test_fire_scheduled_incident_invokes_handler_with_scenario_and_profile(mock_flow):
+    """
+    On a day CONFIG['scheduled_incidents'] pins to an entry, _fire_scheduled_incident
+    must invoke the existing _handle_incident path with a spec merging the profile
+    and entry — carrying scenario_id/profile through deterministically.
+    """
+    mock_flow._incident_profiles = {
+        "missing_knowledge": {
+            "knowledge_state": "missing",
+            "involves_gap_knowledge": True,
+            "expected_resolution_quality": "low",
+        }
+    }
+    mock_flow._scheduled_incidents = {
+        4: [
+            {
+                "day": 4,
+                "scenario_id": "stage0-day4-missing-knowledge",
+                "profile": "missing_knowledge",
+                "title": "Outage in an undocumented subsystem",
+            }
+        ]
+    }
+    mock_flow._handle_incident = MagicMock()
+
+    fired = mock_flow._fire_scheduled_incident(4)
+
+    assert fired is True
+    mock_flow._handle_incident.assert_called_once()
+    spec = mock_flow._handle_incident.call_args.kwargs["spec"]
+    assert spec["scenario_id"] == "stage0-day4-missing-knowledge"
+    assert spec["profile"] == "missing_knowledge"
+    assert spec["knowledge_state"] == "missing"
+    assert spec["involves_gap_knowledge"] is True
+    assert spec["expected_resolution_quality"] == "low"
+    assert mock_flow.state.last_incident_day == 4
+
+
+def test_fire_scheduled_incident_absent_schedule_leaves_legacy_branch_in_control(
+    mock_flow,
+):
+    """
+    On a day with no scheduled_incidents entry, _fire_scheduled_incident must
+    return False and never call _handle_incident — leaving the caller's legacy
+    probabilistic trigger fully in control, unchanged.
+    """
+    mock_flow._scheduled_incidents = {}
+    mock_flow._handle_incident = MagicMock()
+    mock_flow.state.last_incident_day = 0
+
+    fired = mock_flow._fire_scheduled_incident(4)
+
+    assert fired is False
+    mock_flow._handle_incident.assert_not_called()
+    assert mock_flow.state.last_incident_day == 0
 
 
 def test_advance_incidents_state_machine(mock_flow):

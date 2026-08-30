@@ -26,6 +26,7 @@ from config_loader import (
     _PRESET,
     _PROVIDER,
     resolve_role,
+    export_allowed,
 )
 
 import os
@@ -35,7 +36,7 @@ import random
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent_factory import make_agent
-from crm_system import CRMSystem
+from crm_system import CRMSystem, NullCRMSystem
 import genesis
 from json_repair import json_repair
 import networkx as nx
@@ -184,7 +185,13 @@ def build_llm(model_key: str, temperature: float = 0.3):
             "base_url", "http://localhost:11434"
         )
         logger.info(f"[config] {model_key} → Ollama/{model} ({base_url})")
-        return LLM(model=model, base_url=base_url, temperature=temperature, max_tokens=16384)
+        return LLM(
+            model=model,
+            base_url=base_url,
+            temperature=temperature,
+            max_tokens=16384,
+            think=False,
+        )
 
     from crewai import LLM
 
@@ -305,6 +312,8 @@ class ActiveIncident(BaseModel):
     actors: List[str] = []
     contacted_customers: List[str] = []
     stage_advance_probs: Dict[str, float] = Field(default_factory=dict)
+    scenario_id: Optional[str] = None
+    profile: Optional[str] = None
 
 
 class SprintState(BaseModel):
@@ -686,11 +695,15 @@ class OrgForgeSimulation:
         self._day_planner = DayPlannerOrchestrator(
             CONFIG, WORKER_MODEL, PLANNER_MODEL, clock=self._clock
         )
-        self._crm = CRMSystem.from_config(
-            config=CONFIG,
-            export_base=BASE,
-            mem=self._mem,
-            planner_llm=PLANNER_MODEL,
+        self._crm = (
+            CRMSystem.from_config(
+                config=CONFIG,
+                export_base=BASE,
+                mem=self._mem,
+                planner_llm=PLANNER_MODEL,
+            )
+            if export_allowed("crm")
+            else NullCRMSystem()
         )
         persona_utils.configure(
             graph_dynamics=self.graph_dynamics,
@@ -761,6 +774,11 @@ class OrgForgeSimulation:
             mem=self._mem,
         )
         self._se_followup_days: Dict[int, str] = {}
+
+        self._scheduled_incidents: Dict[int, List[dict]] = {}
+        for inc_cfg in CONFIG.get("scheduled_incidents", []):
+            self._scheduled_incidents.setdefault(inc_cfg["day"], []).append(inc_cfg)
+        self._incident_profiles: Dict[str, dict] = CONFIG.get("incident_profiles", {})
 
         stats = self._mem.stats()
         logger.info(
@@ -987,7 +1005,11 @@ class OrgForgeSimulation:
                     self._day_planner._validator, self._lifecycle
                 )
 
-            vendor_signals = self._email_ingestor.generate_pre_standup(state=self.state)
+            vendor_signals = (
+                self._email_ingestor.generate_pre_standup(state=self.state)
+                if export_allowed("email")
+                else []
+            )
 
             crm_signals = self._crm.planner_context()
 
@@ -1026,39 +1048,41 @@ class OrgForgeSimulation:
             if self._is_retro_day():
                 self._handle_retrospective()
 
-            _base_prob = CONFIG["simulation"].get("incident_base_prob", 0.15)
-            _cooldown = CONFIG["simulation"].get("incident_cooldown_days", 3)
-            days_since_incident = self.state.day - self.state.last_incident_day
+            if not self._fire_scheduled_incident(self.state.day):
+                _base_prob = CONFIG["simulation"].get("incident_base_prob", 0.15)
+                _cooldown = CONFIG["simulation"].get("incident_cooldown_days", 3)
+                days_since_incident = self.state.day - self.state.last_incident_day
 
-            _incident_triggers = CONFIG["simulation"].get(
-                "incident_triggers",
-                [
-                    "crash",
-                    "fail",
-                    "error",
-                    "latency",
-                    "timeout",
-                    "outage",
-                    "down",
-                    "spike",
-                ],
-            )
-            _theme_lower = self.state.daily_theme.lower()
-            _theme_triggered = any(x in _theme_lower for x in _incident_triggers)
-            _prob_triggered = random.random() < _base_prob
+                _incident_triggers = CONFIG["simulation"].get(
+                    "incident_triggers",
+                    [
+                        "crash",
+                        "fail",
+                        "error",
+                        "latency",
+                        "timeout",
+                        "outage",
+                        "down",
+                        "spike",
+                    ],
+                )
+                _theme_lower = self.state.daily_theme.lower()
+                _theme_triggered = any(x in _theme_lower for x in _incident_triggers)
+                _prob_triggered = random.random() < _base_prob
 
-            if (
-                not self.state.active_incidents
-                and days_since_incident > _cooldown
-                and (_theme_triggered or _prob_triggered)
-            ):
-                self.state.last_incident_day = self.state.day
-                self._handle_incident()
+                if (
+                    not self.state.active_incidents
+                    and days_since_incident > _cooldown
+                    and (_theme_triggered or _prob_triggered)
+                ):
+                    self.state.last_incident_day = self.state.day
+                    self._handle_incident()
 
             self._normal_day.handle(self.state.org_day_plan)
-            self._email_ingestor.generate_business_hours(state=self.state)
-            self._email_ingestor.generate_customer_replies(state=self.state)
-            self._email_ingestor.generate_hr_outbound(state=self.state)
+            if export_allowed("email"):
+                self._email_ingestor.generate_business_hours(state=self.state)
+                self._email_ingestor.generate_customer_replies(state=self.state)
+                self._email_ingestor.generate_hr_outbound(state=self.state)
 
             for subject_name in self._threat.active_subject_names():
                 result = self._threat.inject_host_hoarding(
@@ -1125,7 +1149,10 @@ class OrgForgeSimulation:
             self.state.current_date += timedelta(days=1)
 
         self._print_final_report()
-        run_post_sim(export_dir=Path(BASE), use_llm=True)
+        post_sim_surfaces = {"nps", "invoices", "datadog"}
+        if not export_allowed("datadog"):
+            post_sim_surfaces.discard("datadog")
+        run_post_sim(export_dir=Path(BASE), use_llm=True, only=post_sim_surfaces)
 
     def _handle_sprint_planning(self):
 
@@ -1766,13 +1793,36 @@ class OrgForgeSimulation:
 
         return {k: max(0.20, v) for k, v in base.items()}
 
-    def _handle_incident(self):
+    def _build_incident_spec(self, entry: dict) -> dict:
+        """Merge a scheduled_incidents entry with its incident_profiles definition."""
+        profile = self._incident_profiles.get(entry.get("profile", ""), {})
+        return {**profile, **entry}
+
+    def _fire_scheduled_incident(self, day: int) -> bool:
+        """
+        Deterministically fire any incident(s) CONFIG['scheduled_incidents']
+        pins to `day`, through the existing _handle_incident path.
+
+        Returns True if at least one scheduled incident fired for this day.
+        Backward compatible: when CONFIG has no scheduled_incidents,
+        self._scheduled_incidents is empty, this always returns False, and
+        the caller falls through to the legacy probabilistic trigger.
+        """
+        entries = self._scheduled_incidents.get(day)
+        if not entries:
+            return False
+        for entry in entries:
+            self.state.last_incident_day = day
+            self._handle_incident(spec=self._build_incident_spec(entry))
+        return True
+
+    def _handle_incident(self, spec: Optional[dict] = None):
         ticket_id = next_jira_id(self.state, self._registry, dept="Engineering_Backend")
         date_str = str(self.state.current_date.date())
 
         on_call = self._get_next_on_call(self.state.day)
 
-        system_fault = self._generate_root_cause()
+        system_fault = spec.get("title") if spec else self._generate_root_cause()
 
         incident_lead = self._select_domain_expert(system_fault, exclude=on_call)
 
@@ -1850,30 +1900,41 @@ class OrgForgeSimulation:
             Crew(agents=[rc_agent], tasks=[rc_task], verbose=False).kickoff()
         ).strip()
 
-        detected_gaps = self._lifecycle.scan_for_knowledge_gaps(
-            text=system_fault,
-            triggered_by=ticket_id,
-            day=self.state.day,
-            date_str=date_str,
-            state=self.state,
-            timestamp=incident_start_iso,
-            author=on_call,
-        )
-
-        involves_gap = len(detected_gaps) > 0
-        gap_areas = [g.domain_hit for g in detected_gaps]
-        gap_context_str = ""
-
-        if involves_gap:
-            details = [
-                f"{g.departed_name} (owned {g.domain_hit}, {int(g.documented_pct * 100)}% documented)"
-                for g in detected_gaps
-            ]
+        if spec is not None:
+            involves_gap = bool(spec.get("involves_gap_knowledge", False))
+            gap_areas = ["auth-service"] if spec.get("profile") == "missing_knowledge" else []
             gap_context_str = (
-                f"KNOWLEDGE GAP FLAG: This incident touches underdocumented systems. "
-                f"{' | '.join(details)}. "
+                f"KNOWLEDGE GAP FLAG: Deterministic scenario '{spec.get('scenario_id')}' "
+                f"({spec.get('profile')}) forces a knowledge gap. "
                 f"Resolution may be blocked pending knowledge recovery."
+                if involves_gap
+                else ""
             )
+        else:
+            detected_gaps = self._lifecycle.scan_for_knowledge_gaps(
+                text=system_fault,
+                triggered_by=ticket_id,
+                day=self.state.day,
+                date_str=date_str,
+                state=self.state,
+                timestamp=incident_start_iso,
+                author=on_call,
+            )
+
+            involves_gap = len(detected_gaps) > 0
+            gap_areas = [g.domain_hit for g in detected_gaps]
+            gap_context_str = ""
+
+            if involves_gap:
+                details = [
+                    f"{g.departed_name} (owned {g.domain_hit}, {int(g.documented_pct * 100)}% documented)"
+                    for g in detected_gaps
+                ]
+                gap_context_str = (
+                    f"KNOWLEDGE GAP FLAG: This incident touches underdocumented systems. "
+                    f"{' | '.join(details)}. "
+                    f"Resolution may be blocked pending knowledge recovery."
+                )
 
         prior = self._recurrence_detector.find_prior_incident(
             system_fault, self.state.day, ticket_id
@@ -2057,6 +2118,17 @@ class OrgForgeSimulation:
             recurrence_of=recurrence_of,
             system_health=self.state.system_health,
         )
+        if spec is not None:
+            profile_name = spec.get("profile")
+            if profile_name == "healthy_control":
+                # Clean resolution semantics: guaranteed same-day advancement,
+                # no stalling at any stage.
+                stage_probs = {k: 1.0 for k in stage_probs}
+            elif profile_name == "weak_resolution":
+                # Must stay explicitly partial/stalled rather than ever
+                # reporting a root-cause resolution success.
+                stage_probs["review_pending"] = 0.0
+
         inc = ActiveIncident(
             ticket_id=ticket_id,
             title=title,
@@ -2068,6 +2140,8 @@ class OrgForgeSimulation:
             on_call=on_call,
             actors=responders,
             stage_advance_probs=stage_probs,
+            scenario_id=spec.get("scenario_id") if spec else None,
+            profile=spec.get("profile") if spec else None,
         )
         self.state.active_incidents.append(inc)
         self.state.daily_incidents_opened += 1
@@ -2106,6 +2180,27 @@ class OrgForgeSimulation:
                     else 0,
                     "prior_postmortem": prior_postmortem,
                     "bot_threads": [datadog_thread, pagerduty_thread],
+                    **(
+                        {
+                            "scenario_id": spec.get("scenario_id"),
+                            "profile": spec.get("profile"),
+                            "knowledge_state": spec.get("knowledge_state"),
+                            "expected_resolution_quality": spec.get(
+                                "expected_resolution_quality"
+                            ),
+                            "scheduled_incident": True,
+                            "forced_clean_resolution": spec.get("profile")
+                            == "healthy_control",
+                            "forced_knowledge_gap": spec.get("profile")
+                            == "missing_knowledge",
+                            "forced_stale_knowledge": spec.get("profile")
+                            == "stale_truth",
+                            "forced_partial_resolution": spec.get("profile")
+                            == "weak_resolution",
+                        }
+                        if spec is not None
+                        else {}
+                    ),
                 },
                 summary=f"P1 incident {ticket_id}: {root_cause}",
                 tags=["incident", "P1"]

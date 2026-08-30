@@ -91,6 +91,7 @@ services:
     environment:
       - MONGO_URI=${MONGO_URI:-mongodb://mongodb:27017/?directConnection=true}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - ORGFORGE_CONFIG_PATH=${ORGFORGE_CONFIG_PATH:-/app/config/config.yaml}
 
       # Embedding config — must match config.yaml model_presets[quality_preset]
       - EMBED_PROVIDER=${EMBED_PROVIDER:-ollama}
@@ -107,7 +108,7 @@ services:
 
     volumes:
       - ./export:/app/export # Simulation output — persists on host
-      - ./config/config.yaml:/app/config/config.yaml # Config — edit on host, picked up at runtime
+      - ./config:/app/config:ro # Config dir — edit on host, picked up at runtime
       - ./src:/app/src
     command: ["python", "src/flow.py"]
 

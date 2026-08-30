@@ -1060,3 +1060,227 @@ def test_complete_eng_ticket_does_not_spawn_pr_when_changes_requested(
         mock_create_pr.assert_not_called(),
         ("Must not open a new PR when an existing one already has changes_requested"),
     )
+
+
+# ── EXPORT SURFACE ENFORCEMENT ──────────────────────────────────────────
+# When export_surfaces.allowlist excludes a surface, the corresponding
+# output path must emit nothing; absent an allowlist, behavior is stock.
+
+
+def test_emit_completion_email_skipped_when_email_not_allowed(handler, mock_state):
+    ticket = _make_ticket("ORG-300", "Update onboarding doc", assignee="Alice")
+
+    with (
+        patch("normal_day.export_allowed", side_effect=lambda s: s != "email"),
+        patch("normal_day.Crew") as mock_crew,
+    ):
+        result = handler._emit_completion_email(
+            assignee="Alice",
+            ticket=ticket,
+            comment_text="Updated the doc.",
+            date_str="2026-01-05",
+            timestamp="2026-01-05T10:00:00",
+        )
+
+    assert result is None
+    mock_crew.assert_not_called()
+    logged_types = [c.args[0].type for c in handler._mem.log_event.call_args_list]
+    assert "ticket_completion_email" not in logged_types
+
+
+def test_emit_completion_email_runs_when_allowlist_absent(handler, mock_state):
+    """Stock behavior (no allowlist) must be unchanged: email still emits."""
+    ticket = _make_ticket("ORG-301", "Update onboarding doc", assignee="Alice")
+
+    with (
+        patch("normal_day.export_allowed", return_value=True),
+        patch("normal_day.Crew") as mock_crew,
+    ):
+        mock_crew.return_value.kickoff.return_value = (
+            '{"subject": "Re: [ORG-301] Update", "body": "Done."}'
+        )
+        result = handler._emit_completion_email(
+            assignee="Alice",
+            ticket=ticket,
+            comment_text="Updated the doc.",
+            date_str="2026-01-05",
+            timestamp="2026-01-05T10:00:00",
+        )
+
+    assert result is not None
+    logged_types = [c.args[0].type for c in handler._mem.log_event.call_args_list]
+    assert "ticket_completion_email" in logged_types
+
+
+def test_emit_sales_outbound_email_skipped_when_email_not_allowed(
+    handler, mock_state
+):
+    ticket = {"id": "OUTREACH-1", "title": "Proactive outreach", "status": "Done"}
+
+    with (
+        patch("normal_day.export_allowed", side_effect=lambda s: s != "email"),
+        patch("normal_day.Crew") as mock_crew,
+    ):
+        result = handler._emit_sales_outbound_email(
+            assignee="Dave",
+            ticket=ticket,
+            comment_text="Following up.",
+            date_str="2026-01-05",
+            timestamp="2026-01-05T10:00:00",
+            chain=MagicMock(),
+            opportunity_id="OPP-1",
+            account_name="Acme",
+            contact_name="Jordan",
+            contact_email="jordan@acme.com",
+        )
+
+    assert result is None
+    mock_crew.assert_not_called()
+
+
+def test_fire_sales_outreach_skipped_when_surface_not_allowed(handler, mock_state):
+    """
+    Even with an open CRM opportunity ready to follow up on, excluding
+    "sales_outreach" from the allowlist must prevent any outbound email.
+    """
+    handler._crm = MagicMock()
+    handler._crm.get_best_open_opportunity.return_value = {
+        "opportunity_id": "OPP-1",
+        "account_name": "Acme",
+    }
+    handler._mem.get_event_log = MagicMock(return_value=[])
+
+    with (
+        patch(
+            "normal_day.export_allowed", side_effect=lambda s: s != "sales_outreach"
+        ),
+        patch("random.random", return_value=0.0),
+        patch.object(handler, "_emit_sales_outbound_email") as mock_emit,
+    ):
+        handler._fire_sales_outreach("2026-01-05")
+
+    mock_emit.assert_not_called()
+
+
+def test_fire_sales_outreach_runs_when_allowlist_absent(handler, mock_state):
+    """Stock behavior (no allowlist) must be unchanged: outreach still fires."""
+    handler._crm = MagicMock()
+    handler._crm.get_best_open_opportunity.return_value = {
+        "opportunity_id": "OPP-1",
+        "account_name": "Acme",
+        "updated_at": None,
+    }
+    handler._crm._sf_a.find_one.return_value = {
+        "primary_contact": "Jordan",
+        "primary_contact_email": "jordan@acme.com",
+    }
+    handler._mem.get_event_log = MagicMock(return_value=[])
+
+    with (
+        patch("normal_day.export_allowed", return_value=True),
+        patch("random.random", return_value=0.0),
+        patch.object(handler, "_emit_sales_outbound_email") as mock_emit,
+    ):
+        handler._fire_sales_outreach("2026-01-05")
+
+    mock_emit.assert_called_once()
+
+
+def test_design_discussion_falls_back_to_slack_when_zoom_not_allowed(
+    handler, mock_state
+):
+    """
+    A planner-selected "zoom" medium must route through the Slack path
+    instead, and produce zero zoom artifacts, when "zoom" is excluded.
+    """
+    item = AgendaItem(
+        activity_type="design_discussion",
+        description="Cache invalidation strategy",
+        collaborator=["Bob"],
+        estimated_hrs=1.0,
+        meeting_medium="zoom",
+    )
+    eng_plan = _simple_eng_plan("Alice", [item])
+    dept_plan = _simple_dept_plan([eng_plan])
+
+    with (
+        patch("normal_day.export_allowed", side_effect=lambda s: s != "zoom"),
+        patch.object(handler, "_run_zoom_design_discussion") as mock_zoom,
+        patch.object(
+            handler,
+            "_run_slack_design_discussion",
+            return_value=("path", "slack-thread-1", ["design_discussion", "slack"]),
+        ) as mock_slack,
+        patch("random.random", return_value=0.99),  # suppress Confluence stub
+    ):
+        handler._dispatch(eng_plan, item, dept_plan, "2026-01-05")
+
+    mock_zoom.assert_not_called()
+    mock_slack.assert_called_once()
+
+    events = [
+        c.args[0]
+        for c in handler._mem.log_event.call_args_list
+        if c.args[0].type == "design_discussion"
+    ]
+    assert len(events) == 1
+    assert events[0].facts["medium"] == "slack"
+    assert "zoom_transcript" not in events[0].artifact_ids
+
+
+def test_design_discussion_uses_zoom_when_allowlist_absent(handler, mock_state):
+    """Stock behavior (no allowlist) must be unchanged: zoom still routes to zoom."""
+    item = AgendaItem(
+        activity_type="design_discussion",
+        description="Cache invalidation strategy",
+        collaborator=["Bob"],
+        estimated_hrs=1.0,
+        meeting_medium="zoom",
+    )
+    eng_plan = _simple_eng_plan("Alice", [item])
+    dept_plan = _simple_dept_plan([eng_plan])
+
+    with (
+        patch("normal_day.export_allowed", return_value=True),
+        patch.object(
+            handler,
+            "_run_zoom_design_discussion",
+            return_value=("path", "zoom-thread-1", ["design_discussion", "zoom"]),
+        ) as mock_zoom,
+        patch.object(handler, "_run_slack_design_discussion") as mock_slack,
+        patch("random.random", return_value=0.99),  # suppress Confluence stub
+    ):
+        handler._dispatch(eng_plan, item, dept_plan, "2026-01-05")
+
+    mock_zoom.assert_called_once()
+    mock_slack.assert_not_called()
+
+
+def test_maybe_bot_alerts_skips_aws_message_when_surface_not_allowed(
+    handler, mock_state
+):
+    with (
+        patch.dict(handler._config["simulation"], {"aws_alert_prob": 1.0}),
+        patch("normal_day.export_allowed", side_effect=lambda s: s != "aws"),
+        patch("random.random", return_value=0.0),
+        patch.object(handler, "_emit_bot_message") as mock_emit,
+    ):
+        handler._maybe_bot_alerts()
+
+    mock_emit.assert_not_called()
+
+
+def test_maybe_bot_alerts_emits_aws_message_when_allowlist_absent(
+    handler, mock_state
+):
+    """Stock behavior (no allowlist) must be unchanged: AWS alert still fires."""
+    with (
+        patch.dict(handler._config["simulation"], {"aws_alert_prob": 1.0}),
+        patch("normal_day.export_allowed", return_value=True),
+        patch("random.random", return_value=0.0),
+        patch.object(handler, "_emit_bot_message") as mock_emit,
+    ):
+        handler._maybe_bot_alerts()
+
+    mock_emit.assert_called_once()
+    assert mock_emit.call_args.args[1] == "AWS Cost Explorer"

@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
 
 from agent_factory import make_agent
-from config_loader import COMPANY_DESCRIPTION
+from config_loader import COMPANY_DESCRIPTION, export_allowed
 from crewai import Process, Task, Crew
 
 from crm_system import NullCRMSystem
@@ -1803,6 +1803,8 @@ class NormalDayHandler:
         )
 
         medium = getattr(item, "meeting_medium", "slack")
+        if medium == "zoom" and not export_allowed("zoom"):
+            medium = "slack"
 
         if medium == "zoom":
             artifact_path, artifact_id, tags = self._run_zoom_design_discussion(
@@ -2349,6 +2351,9 @@ class NormalDayHandler:
         Routed to the assignee's department lead as a natural work update.
         Returns a thread/artifact ID for the causal chain, or None on failure.
         """
+        if not export_allowed("email"):
+            return None
+
         ticket_id = ticket.get("id", "")
         ticket_title = ticket.get("title", ticket_id)
         dept = dept_of_name(assignee, self._org_chart)
@@ -2468,6 +2473,9 @@ class NormalDayHandler:
 
         Returns the embed_id (thread_id) or None on failure.
         """
+        if not export_allowed("email"):
+            return None
+
         ticket_id = ticket.get("id", "")
         ticket_title = ticket.get("title", ticket_id)
 
@@ -2670,6 +2678,8 @@ class NormalDayHandler:
         No-op if CRM is disabled or the org has no Sales department.
         """
         if not self._crm:
+            return
+        if not export_allowed("sales_outreach"):
             return
 
         _OUTREACH_PROB = 0.6
@@ -2892,14 +2902,15 @@ class NormalDayHandler:
         cron_time_iso = self._clock.now("system").isoformat()
 
         if random.random() < self._config["simulation"].get("aws_alert_prob", 0.4):
-            legacy = self._config.get("legacy_system", {})
-            self._emit_bot_message(
-                "system-alerts",
-                "AWS Cost Explorer",
-                f"⚠️ Daily budget threshold exceeded. "
-                f"{legacy.get('aws_alert_message', 'Cloud costs remain elevated.')}",
-                cron_time_iso,
-            )
+            if export_allowed("aws"):
+                legacy = self._config.get("legacy_system", {})
+                self._emit_bot_message(
+                    "system-alerts",
+                    "AWS Cost Explorer",
+                    f"⚠️ Daily budget threshold exceeded. "
+                    f"{legacy.get('aws_alert_message', 'Cloud costs remain elevated.')}",
+                    cron_time_iso,
+                )
         elif random.random() < self._config["simulation"].get("snyk_alert_prob", 0.2):
             self._emit_bot_message(
                 "engineering",

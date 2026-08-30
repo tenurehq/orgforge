@@ -1,0 +1,302 @@
+# ═══════════════════════════════════════════════════════════════
+# OrgForge — Stele Stage 0 Configuration
+# ═══════════════════════════════════════════════════════════════
+# Minimal 7-person, 8-day scenario used to validate declarative
+# incident scheduling (healthy-control / missing-knowledge /
+# stale-truth / weak-resolution) against a tight, deterministic org.
+# Schema mirrors config/config.yaml.
+
+quality_preset: "local_gpu"
+
+model_presets:
+  local_gpu:
+    provider: "ollama"
+    planner: "ollama/gemma4:e4b"
+    worker: "ollama/gemma4:e4b"
+    base_url: "http://localhost:11434"
+
+  cloud:
+    provider: "openai"
+    planner: "DeepSeek-V4-Pro"
+    worker: "DeepSeek-V4-Pro"
+    aws_region: "us-east-2"
+    base_url: "https://tenure-foundry.services.ai.azure.com/openai/v1"
+
+# ── SIMULATION ────────────────────────────────────────────────
+simulation:
+  company_name: "Stele Stage0"
+  industry: "software services"
+  company_description: "a minimal 7-person org used to validate declarative incident scheduling."
+  domain: "stele-stage0.local"
+  output_dir: "./export"
+  db_name: "orgforge_stage0"
+  max_days: 8
+  start_date: "2026-01-01"
+
+  adhoc_confluence_prob: 0.2
+  aws_alert_prob: 0.4
+  snyk_alert_prob: 0.2
+  sprint_tickets_per_planning: 4
+  max_incident_email_threads: 4
+  new_hire: ""
+  new_hire_dept: ""
+  sprint_length_days: 8
+  incident_base_prob: 0.0
+  incident_cooldown_days: 0
+
+# ── MORALE ────────────────────────────────────────────────────
+morale:
+  initial: 0.70
+  daily_decay: 0.96
+  good_day_recovery: 0.015
+  intervention_threshold: 0.60
+
+# ── LEGACY SYSTEMS ────────────────────────────────────────────
+legacy_system:
+  name: "SteleCore"
+  project_name: "Project Stele"
+  description: "core internal services platform"
+  aws_alert_message: "SteleCore provisioned IOPS costs remain elevated."
+
+# ── GENESIS DOCUMENTS ─────────────────────────────────────────
+genesis_docs:
+  technical:
+    count: 1
+    id_prefix: "ENG"
+
+  business:
+    count: 1
+    id_prefix: "OPS"
+
+# ── SPRINT GOAL TEMPLATE ──────────────────────────────────────
+sprint_goal_template: "Stabilize {legacy_system} across the stage0 validation window"
+
+# ── SALES PIPELINE ACCOUNTS ───────────────────────────────────
+sales_accounts: []
+
+# ── PRODUCT PAGE NAME ─────────────────────────────────────────
+product_page: "Stage0 Validation"
+
+# ── ROLES ─────────────────────────────────────────────────────
+# Only Engineering_Backend and QA_Support exist in this org, so
+# every role key must resolve to one of those two departments.
+roles:
+  on_call_engineer: "Engineering_Backend"
+  incident_commander: "Engineering_Backend"
+  hr_lead: "QA_Support"
+  postmortem_writer: "Engineering_Backend"
+  sprint_email_sender: "Engineering_Backend"
+  sales_email_sender: "QA_Support"
+  scrum_master: "QA_Support"
+  ceo: "Engineering_Backend"
+
+# ── KNOWLEDGE GAPS ────────────────────────────────────────────
+knowledge_gaps: []
+
+# ── ORG CHART ─────────────────────────────────────────────────
+org_chart:
+  Engineering_Backend: ["Avery", "Blake", "Casey", "Devon"]
+  QA_Support: ["Riley", "Sam", "Taylor"]
+
+leads:
+  Engineering_Backend: "Avery"
+  QA_Support: "Riley"
+
+org_lifecycle:
+  # ── Scheduled departures ──────────────────────────────────────────────────
+  scheduled_departures:
+    - name: "Devon"
+      day: 3
+      reason: "voluntary"
+      role: "Backend Engineer"
+      dept: "Engineering_Backend"
+      knowledge_domains:
+        - "auth-service"
+        - "deployment-rollback"
+      documented_pct: 0.10
+
+  # ── Scheduled hires ───────────────────────────────────────────────────────
+  scheduled_hires: []
+
+  # ── Random attrition (off for this deterministic scenario) ────────────────
+  enable_random_attrition: false
+  random_attrition_daily_prob: 0.0
+
+# ── PERSONAS ──────────────────────────────────────────────────
+personas:
+  Avery:
+    role: "Backend Lead"
+    style: "The Steady Anchor"
+    social_role: "The Technical Anchor"
+    typing_quirks: >
+      Avery writes short, complete sentences and leads with the decision before the reasoning.
+      Rarely uses exclamation points. Always closes action items with an explicit owner and date.
+    pet_peeves: "undocumented decisions, ambiguous ownership"
+    stress: 45
+    expertise: ["backend engineering", "system design", "incident response"]
+    tenure: "4yr"
+    is_lead: true
+    interests: ["trail running", "home coffee roasting"]
+  Blake:
+    role: "Backend Engineer"
+    style: "The Pragmatic Builder"
+    social_role: "The Steady Contributor"
+    typing_quirks: >
+      Blake writes in short technical fragments, favoring code snippets and links over prose.
+      Rarely elaborates unless directly asked.
+    pet_peeves: "scope creep, unreviewed PRs"
+    stress: 40
+    expertise: ["backend engineering", "API design", "PostgreSQL"]
+    tenure: "2yr"
+    is_lead: false
+    interests: ["board games", "cycling"]
+  Casey:
+    role: "Backend Engineer"
+    style: "The Careful Reviewer"
+    social_role: "The Quality Conscience"
+    typing_quirks: >
+      Casey asks clarifying questions before agreeing to anything and flags edge cases
+      other people skip past. Messages are polite but precise.
+    pet_peeves: "merging without tests, vague bug reports"
+    stress: 42
+    expertise: ["backend engineering", "testing", "code review"]
+    tenure: "3yr"
+    is_lead: false
+    interests: ["baking", "puzzle games"]
+  Devon:
+    role: "Backend Engineer"
+    style: "The Quiet Specialist"
+    social_role: "The Departing Expert"
+    typing_quirks: >
+      Devon writes tersely and defers detail to documentation links, when they exist.
+      Departs mid-simulation, leaving partially documented knowledge behind.
+    pet_peeves: "last-minute handoffs, undocumented tribal knowledge"
+    stress: 50
+    expertise: ["deployment pipeline", "backend infrastructure"]
+    tenure: "5yr"
+    is_lead: false
+    interests: ["woodworking", "amateur astronomy"]
+  Riley:
+    role: "QA & Support Lead"
+    style: "The Detail-Obsessed"
+    social_role: "The Quality Guardian"
+    typing_quirks: >
+      Riley writes like someone drafting a bug report even in casual chat — precise,
+      versioned, and unwilling to say "should be fine" without evidence.
+    pet_peeves: "merging without green CI, unclear reproduction steps"
+    stress: 48
+    expertise: ["QA", "support triage", "incident coordination"]
+    tenure: "3yr"
+    is_lead: true
+    interests: ["escape rooms", "cross-stitching"]
+  Sam:
+    role: "Support Engineer"
+    style: "The Calm Responder"
+    social_role: "The Customer Advocate"
+    typing_quirks: >
+      Sam translates customer complaints into precise technical asks, and always
+      confirms the customer's severity assessment before escalating.
+    pet_peeves: "unclear escalation paths, silent regressions"
+    stress: 38
+    expertise: ["customer support", "triage", "QA"]
+    tenure: "2yr"
+    is_lead: false
+    interests: ["hiking", "photography"]
+  Taylor:
+    role: "QA Engineer"
+    style: "The Methodical Tester"
+    social_role: "The Process Builder"
+    typing_quirks: >
+      Taylor documents everything as a numbered checklist, even in Slack, and prefers
+      to link the exact test case rather than describe it from memory.
+    pet_peeves: "flaky tests left unfixed, skipped regression passes"
+    stress: 36
+    expertise: ["QA automation", "regression testing"]
+    tenure: "2yr"
+    is_lead: false
+    interests: ["rock climbing", "board game design"]
+
+default_persona:
+  role: "Team Member"
+  style: "The Capable Middle"
+  social_role: "The Reliable Contributor"
+  typing_quirks: >
+    Writes in complete sentences but without flair. Responds promptly, stays on topic,
+    and doesn't editorialize.
+  pet_peeves: "unclear asks, last-minute scope changes"
+  stress: 45
+  expertise: General competence in their department's core function. Infer from department.
+  tenure: "2yr"
+  is_lead: false
+  usage_note: >
+    Use this persona when a named character is unavailable or unspecified.
+
+# ── CRM ───────────────────────────────────────────────────────
+crm:
+  salesforce:
+    enabled: false
+    seed_accounts: false
+  zendesk:
+    enabled: false
+    link_to_incidents: false
+
+# ── INSIDER THREAT ────────────────────────────────────────────
+insider_threat:
+  enabled: false
+  mode: "passive"
+  subjects: []
+  dlp_noise_ratio: 0.0
+  telemetry_dir: "security_telemetry"
+  log_format: "all"
+  idp_logs: false
+
+# ── EXPORT SURFACE ALLOWLIST ───────────────────────────────────
+# Only these corpus surfaces may produce artifacts. "crm" is
+# intentionally absent, which forces NullCRMSystem regardless of
+# the crm.* enabled flags above.
+export_surfaces:
+  allowlist: ["jira", "slack", "confluence", "git"]
+
+# ── DECLARATIVE INCIDENT SCENARIOS ─────────────────────────────
+# incident_profiles define reusable knowledge/resolution conditions.
+# scheduled_incidents pin exactly one incident per named day to a
+# profile, for deterministic stage0 validation.
+incident_profiles:
+  healthy_control:
+    description: "Baseline incident with full institutional knowledge and clean, current documentation available."
+    knowledge_state: "complete"
+    involves_gap_knowledge: false
+    expected_resolution_quality: "high"
+  missing_knowledge:
+    description: "Incident touches a domain with no documentation on file — the knowledge was never written down."
+    knowledge_state: "missing"
+    involves_gap_knowledge: true
+    expected_resolution_quality: "low"
+  stale_truth:
+    description: "Incident touches a domain with documentation on file, but the documentation no longer matches the system."
+    knowledge_state: "stale"
+    involves_gap_knowledge: true
+    expected_resolution_quality: "medium"
+  weak_resolution:
+    description: "Incident is closed via workaround rather than a root-cause fix, despite complete knowledge being available."
+    knowledge_state: "complete"
+    involves_gap_knowledge: false
+    expected_resolution_quality: "low"
+
+scheduled_incidents:
+  - day: 2
+    scenario_id: "stage0-day2-healthy-control"
+    profile: "healthy_control"
+    title: "Routine service degradation with full runbook coverage"
+  - day: 4
+    scenario_id: "stage0-day4-missing-knowledge"
+    profile: "missing_knowledge"
+    title: "Outage in an undocumented subsystem"
+  - day: 6
+    scenario_id: "stage0-day6-stale-truth"
+    profile: "stale_truth"
+    title: "Incident traced to a system whose docs no longer match reality"
+  - day: 8
+    scenario_id: "stage0-day8-weak-resolution"
+    profile: "weak_resolution"
+    title: "Incident closed with a workaround, not a root-cause fix"
